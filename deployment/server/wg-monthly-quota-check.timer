@@ -1,0 +1,11 @@
+[Unit]
+Description=Check WireGuard quota every five seconds
+
+[Timer]
+OnBootSec=10s
+OnUnitActiveSec=5s
+AccuracySec=1s
+Unit=wg-monthly-quota-check.service
+
+[Install]
+WantedBy=timers.target

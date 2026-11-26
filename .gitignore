@@ -23,3 +23,13 @@ server-usage.json
 *.key
 id_*
 .env*
+
+# Local VPN credentials and runtime data
+sing-box.json
+hysteria.yaml
+*.crt
+*.pfx
+*.p12
+*.ovpn
+*.db
+*.zip

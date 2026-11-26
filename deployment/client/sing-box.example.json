@@ -1,0 +1,92 @@
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true,
+    "output": "C:\\ProgramData\\SG-REALITY\\sing-box.log"
+  },
+  "inbounds": [
+    {
+      "type": "socks",
+      "tag": "socks",
+      "listen": "127.0.0.1",
+      "listen_port": 17897
+    },
+    {
+      "type": "tun",
+      "tag": "tun",
+      "interface_name": "SGVPN2",
+      "address": [
+        "172.19.0.1/30",
+        "fdfe:dcba:9876::1/126"
+      ],
+      "mtu": 1400,
+      "auto_route": true,
+      "strict_route": true,
+      "stack": "mixed",
+      "route_exclude_address": [
+        "192.168.137.0/24"
+      ]
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "hysteria2",
+      "tag": "vpn",
+      "server": "198.51.100.10",
+      "server_port": 51821,
+      "password": "CHANGE_ME_PASSWORD",
+      "up_mbps": 10,
+      "down_mbps": 20,
+      "connect_timeout": "60s",
+      "tls": {
+        "enabled": true,
+        "server_name": "198.51.100.10",
+        "certificate_path": "C:\\ProgramData\\SG-REALITY\\server.crt",
+        "handshake_timeout": "60s",
+        "curve_preferences": [
+          "X25519"
+        ]
+      }
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "final": "vpn",
+    "auto_detect_interface": true,
+    "rules": [
+      {
+        "port": 53,
+        "action": "hijack-dns"
+      },
+      {
+        "ip_version": 6,
+        "action": "reject"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      }
+    ]
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "tcp",
+        "tag": "dns-vpn",
+        "server": "1.1.1.1",
+        "detour": "vpn"
+      }
+    ],
+    "final": "dns-vpn",
+    "strategy": "ipv4_only"
+  },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:17909",
+      "secret": "CHANGE_ME_LOCAL_API_SECRET"
+    }
+  }
+}

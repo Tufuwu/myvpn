@@ -1,0 +1,15 @@
+[Unit]
+Description=Restore and persist WireGuard monthly 500GB quota
+After=network-pre.target ufw.service
+Before=wg-quick@wg0.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/wg-monthly-quota init
+ExecStop=/usr/local/sbin/wg-monthly-quota shutdown
+TimeoutStartSec=40
+TimeoutStopSec=40
+
+[Install]
+WantedBy=multi-user.target

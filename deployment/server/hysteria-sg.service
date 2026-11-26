@@ -1,0 +1,19 @@
+[Unit]
+Description=SG direct Hysteria2 VPN
+After=network-online.target wg-monthly-quota.service
+Requires=wg-monthly-quota.service
+Wants=network-online.target
+
+[Service]
+User=xray-vpn
+Group=xray-vpn
+ExecStart=/usr/local/bin/hysteria server --config /etc/xray/hysteria.yaml
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

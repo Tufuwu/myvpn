@@ -1,0 +1,183 @@
+#!/usr/bin/python3
+"""Monthly public-egress quota; leave management traffic and UFW intact."""
+import datetime as dt
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from zoneinfo import ZoneInfo
+
+LIMIT = 500_000_000_000
+TABLE = 'wg_monthly'
+ROOT = Path('/var/lib/wg-monthly-quota')
+STATE = ROOT / 'state.json'
+WG_SERVICE = 'wg-quick@wg0.service'
+ZONE = ZoneInfo('Asia/Shanghai')
+
+
+def run(*args, check=True, input=None):
+    return subprocess.run(args, input=input, text=True, capture_output=True,
+                          check=check, timeout=25)
+
+
+def save(state):
+    temporary = ROOT / 'state.json.tmp'
+    with temporary.open('w') as stream:
+        os.chmod(temporary, 0o600)
+        json.dump(state, stream, sort_keys=True, indent=2)
+        stream.write('\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(STATE)
+    directory = os.open(ROOT, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def kernel_quota():
+    result = run('nft', '-j', 'list', 'quota', 'inet', TABLE, 'monthly', check=False)
+    if result.returncode:
+        return None
+    for item in json.loads(result.stdout)['nftables']:
+        if 'quota' in item:
+            return item['quota']
+    raise RuntimeError('Named quota missing from nft JSON')
+
+
+def rules(used, exists):
+    prefix = f'delete table inet {TABLE}\n' if exists else ''
+    return prefix + f'''table inet {TABLE} {{
+ quota monthly {{ over {LIMIT} bytes used {used} bytes; }}
+ chain exhausted {{
+  meta skuid 997 counter drop comment "Monthly VPN proxy egress cutoff"
+  iifname "wg0" counter drop comment "Monthly VPN upload cutoff"
+  udp sport 51820 counter drop comment "Monthly WireGuard encrypted egress cutoff"
+ }}
+ chain egress {{
+  type filter hook postrouting priority 110; policy accept;
+  oifname "eth0" quota name "monthly" jump exhausted
+ }}
+}}
+'''
+
+
+def install(used):
+    exists = run('nft', 'list', 'table', 'inet', TABLE, check=False).returncode == 0
+    source = rules(used, exists)
+    run('nft', '-c', '-f', '-', input=source)
+    run('nft', '-f', '-', input=source)
+
+
+def report(state, quota):
+    used = max(int(state['used_bytes']), int(quota['used']) if quota else 0)
+    return {
+        'month': state['month'], 'timezone': 'Asia/Shanghai',
+        'limit_bytes': LIMIT, 'limit_GB': 500,
+        'used_bytes': used, 'used_GB': round(used / 1e9, 6),
+        'remaining_GB': round(max(0, LIMIT - used) / 1e9, 6),
+        'quota_stopped': state['quota_stopped'],
+        'reason': state.get('reason', ''), 'kernel_enforcement': quota is not None,
+        'vpn_active': run('systemctl', 'is-active', '--quiet', WG_SERVICE,
+                          check=False).returncode == 0,
+    }
+
+
+def synchronize(command):
+    now = dt.datetime.now(ZONE)
+    month = now.strftime('%Y-%m')
+    boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    physical = int(Path('/sys/class/net/eth0/statistics/tx_bytes').read_text())
+    state = json.loads(STATE.read_text()) if STATE.exists() else None
+    quota = kernel_quota()
+    if command == 'status':
+        if not state:
+            raise RuntimeError('Quota is not initialized')
+        print(json.dumps(report(state, quota), indent=2))
+        return
+
+    resume = False
+    if state is None:
+        # The current Droplet was created this month; include all traffic so far.
+        state = {'month': month, 'boot_id': boot, 'used_bytes': physical,
+                 'physical_at_snapshot': physical, 'clean_shutdown': False,
+                 'quota_stopped': False, 'reason': '', 'created_at': now.isoformat()}
+        install(state['used_bytes'])
+    elif state['month'] != month:
+        if month < state['month']:
+            # A backwards clock correction must not grant another allowance.
+            raise RuntimeError('Clock moved backwards; refusing a premature quota reset')
+        archived = ROOT / (state['month'] + '.json')
+        if quota and state['boot_id'] == boot:
+            state['used_bytes'] = max(state['used_bytes'], int(quota['used']))
+        archived.write_text(json.dumps(state, indent=2) + '\n')
+        os.chmod(archived, 0o600)
+        resume = bool(state['quota_stopped'])
+        state.update(month=month, boot_id=boot, used_bytes=0,
+                     physical_at_snapshot=physical, clean_shutdown=False,
+                     quota_stopped=False, reason='')
+        # Replace only our own table in one atomic netfilter transaction.
+        install(0)
+    elif state['boot_id'] != boot:
+        if state.get('clean_shutdown'):
+            # Account conservatively for the small shutdown/startup management tail.
+            state['used_bytes'] += physical + 1_048_576
+        else:
+            # Strict cap: do not guess how much unsaved traffic preceded a crash.
+            state['used_bytes'] = max(LIMIT, state['used_bytes'])
+            state['reason'] = 'Unclean restart: quota paused pending monthly reset or audit'
+        state.update(boot_id=boot, clean_shutdown=False,
+                     physical_at_snapshot=physical)
+        install(state['used_bytes'])
+    elif quota is None:
+        # Restore removed rules without losing bytes emitted since the last snapshot.
+        state['used_bytes'] += max(0, physical - state['physical_at_snapshot'])
+        state['physical_at_snapshot'] = physical
+        install(state['used_bytes'])
+    else:
+        state['used_bytes'] = max(state['used_bytes'], int(quota['used']))
+
+    quota = kernel_quota()
+    if quota is None:
+        raise RuntimeError('Kernel quota did not load')
+    state['used_bytes'] = max(state['used_bytes'], int(quota['used']))
+    state['physical_at_snapshot'] = physical
+    state['updated_at'] = now.isoformat()
+    state['clean_shutdown'] = command == 'shutdown'
+    exceeded = state['used_bytes'] >= LIMIT
+    if exceeded:
+        state['quota_stopped'] = True
+        if not state.get('reason'):
+            state['reason'] = 'Monthly 500GB quota reached'
+    save(state)
+
+    if exceeded and command not in ('shutdown', 'check'):
+        run('systemctl', '--no-block', 'stop', WG_SERVICE)
+    elif resume and command == 'tick':
+        # Nonblocking: ExecStartPre takes this same file lock after we release it.
+        run('systemctl', '--no-block', 'start', WG_SERVICE)
+
+    if command == 'check' and exceeded:
+        print('Monthly quota exhausted; SSH remains available', file=sys.stderr)
+        raise SystemExit(1)
+    print(json.dumps(report(state, quota), indent=2))
+
+
+def main():
+    if os.geteuid() != 0:
+        raise SystemExit('Run as root')
+    command = sys.argv[1] if len(sys.argv) == 2 else ''
+    if command not in ('init', 'tick', 'check', 'shutdown', 'status'):
+        raise SystemExit('Usage: wg-monthly-quota init|tick|check|shutdown|status')
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (ROOT / 'lock').open('a') as lock:
+        os.chmod(ROOT / 'lock', 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        synchronize(command)
+
+
+if __name__ == '__main__':
+    main()

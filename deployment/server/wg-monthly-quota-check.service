@@ -1,0 +1,10 @@
+[Unit]
+Description=Checkpoint monthly VPN quota and apply cutoff or monthly recovery
+Requires=wg-monthly-quota.service
+After=wg-monthly-quota.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wg-monthly-quota tick
+StandardOutput=null
+TimeoutStartSec=40

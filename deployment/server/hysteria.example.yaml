@@ -1,0 +1,10 @@
+listen: 0.0.0.0:51821
+tls:
+  cert: /etc/xray/tls/server.crt
+  key: /etc/xray/tls/server.key
+auth:
+  type: password
+  password: CHANGE_ME_PASSWORD
+bandwidth:
+  up: 20 mbps
+  down: 20 mbps
