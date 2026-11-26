@@ -1,0 +1,6 @@
+{
+  "ServerHost": "vpn.example.com",
+  "SshUser": "root",
+  "SshIdentityPath": "",
+  "CoreExecutable": "C:\\ProgramData\\SG-REALITY\\sing-box.exe"
+}
